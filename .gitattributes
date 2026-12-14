@@ -1,0 +1,8 @@
+# Line endings: normalise text files in git; keep Linux endings for files that run on Linux servers,
+# whatever the editor or OS (a Windows line ending breaks bash scripts and the EC2 start-up script).
+* text=auto
+*.sh     text eol=lf
+*.tftpl  text eol=lf
+*.yml    text eol=lf
+*.tf     text eol=lf
+*.ps1    text eol=crlf

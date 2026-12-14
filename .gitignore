@@ -1,0 +1,56 @@
+# Backend: secrets, Python packages and caches, generated data
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.chroma/
+
+# files uploaded on the Data Quality page and its inbox folders (client data, not code)
+data/uploads/
+data/inbox/
+
+# extra outputs of sql/carsales/generate.py (car_sales.sql is the committed one)
+sql/carsales/csv/
+sql/carsales/*.xlsx
+sql/carsales/schema.sql
+
+# Logs
+logs/
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Terraform: providers, state (holds secrets) and your own variable values
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+terraform/crash.log
+
+# --- From the former shared repo root ---
+# Each part has its own ignore file: backend/.gitignore and frontend/.gitignore.
+# This one only keeps secrets and personal settings out of git, wherever they are.
+.env
+.env.*
+!.env.example
+*.local
+.claude/settings.local.json
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+
+# Tool caches, wherever a tool happened to run (e.g. pytest started in frontend/)
+.pytest_cache/
+.ruff_cache/
+__pycache__/

@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (never committed) and fill in.
+region         = "ap-south-1"
+repo_url       = "https://github.com/<you>/ImpactMesh-backend.git"
+repo_branch    = "main"
+admin_username = "admin@impactmesh.com"
+admin_password = "<8+ characters, letters with numbers or symbols>"
+openai_api_key = "" # optional
+# ssh_cidr     = "203.0.113.10/32" # optional; otherwise use SSM Session Manager
+# web_cidr     = "0.0.0.0/0"       # opens 80 + 443 for the HTTPS website (web.sh); needed for the certificate
+# web_domain   = "impactmeshai.com" # optional; default <ip>.sslip.io
+# key_name     = "my-key"

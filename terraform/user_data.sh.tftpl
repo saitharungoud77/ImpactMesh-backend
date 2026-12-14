@@ -1,0 +1,116 @@
+#!/bin/bash
+# First boot of the ImpactMesh backend instance (Amazon Linux 2023). Log: /var/log/impactmesh-setup.log
+set -euxo pipefail
+exec > >(tee -a /var/log/impactmesh-setup.log) 2>&1
+
+APP=/opt/impactmesh
+REGION="${region}"
+get() { aws ssm get-parameter --region "$REGION" --with-decryption --name "$1" --query Parameter.Value --output text; }
+
+# 1. Packages
+dnf install -y git python3.12 python3.12-pip
+dnf install -y postgresql16 || dnf install -y postgresql15
+
+# 2. Code
+id impactmesh >/dev/null 2>&1 || useradd --system --create-home --shell /sbin/nologin impactmesh
+rm -rf "$APP"
+git clone --depth 1 --branch "${repo_branch}" "${repo_url}" "$APP/backend"   # the backend repo
+cd "$APP/backend"
+python3.12 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build, much smaller
+.venv/bin/pip install -r requirements.txt
+
+# 3. Settings: backend/.env from SSM (secrets never sit in user data)
+set +x   # no command tracing from here on, so no secret ever reaches the log
+echo "== writing backend/.env from SSM"
+DB_URL=$(get "${ssm_prefix}/database_url")
+DB_PASSWORD=$(get "${ssm_prefix}/db_password")
+ADMIN_PASSWORD=$(get "${ssm_prefix}/admin_password")
+OPENAI_KEY=$(get "${ssm_prefix}/openai_api_key")
+if [ "$OPENAI_KEY" = "none" ]; then OPENAI_KEY=""; fi
+PROVIDER=ollama
+if [ -n "$OPENAI_KEY" ]; then PROVIDER=openai; fi
+umask 077
+cat > .env <<EOF
+DATABASE_URL=$DB_URL
+MCP_ALLOWED_SCHEMAS=crm,staging
+PROFILE_SCHEMA=crm
+LLM_PROVIDER=$PROVIDER
+OPENAI_API_KEY=$OPENAI_KEY
+OPENAI_MODEL=${openai_model}
+EMBEDDING_BACKEND=onnx
+CHROMA_DIR=.chroma
+PAYMENTS_API_URL=http://127.0.0.1:8101
+CUSTOMERS_API_URL=http://127.0.0.1:8102
+INVENTORY_API_URL=http://127.0.0.1:8103
+CORS_ORIGINS=${cors_origins}
+ADMIN_USERNAME=${admin_username}
+ADMIN_PASSWORD=$ADMIN_PASSWORD
+SESSION_HOURS=12
+EOF
+umask 022
+
+# 4. Knowledge documents from S3 (the copy in S3 is the one to edit)
+echo "== syncing knowledge documents from S3"
+aws s3 sync "s3://${docs_bucket}/knowledge/" knowledge/ --region "$REGION" --delete
+
+# 5. Optional car-sales database with the stock pipeline table
+echo "== car-sales database (load_carsales=${load_carsales})"
+if [ "${load_carsales}" = "true" ]; then
+  export PGPASSWORD="$DB_PASSWORD"
+  PSQL="psql -h ${db_host} -U impactmesh -v ON_ERROR_STOP=1"
+  if ! $PSQL -d impactmesh -tAc "SELECT 1 FROM pg_database WHERE datname = 'carsales'" | grep -q 1; then
+    $PSQL -d impactmesh -c "CREATE DATABASE carsales"
+    $PSQL -d carsales -f sql/carsales/car_sales.sql
+    $PSQL -d carsales -f sql/carsales/stock_pipeline_setup.sql
+  fi
+fi
+
+chown -R impactmesh:impactmesh "$APP"
+
+# 6. Services: the API on 0.0.0.0:8000 (CloudFront only, by security group) and the mock APIs on localhost
+echo "== installing and starting the services"
+unit() {  # name, command
+  cat > "/etc/systemd/system/$1.service" <<EOF
+[Unit]
+Description=ImpactMesh $1
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=impactmesh
+WorkingDirectory=$APP/backend
+Environment=PYTHONUTF8=1
+ExecStart=$2
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+UV="$APP/backend/.venv/bin/python -m uvicorn"
+unit impactmesh-api       "$UV app.main:app --host 0.0.0.0 --port 8000"
+unit impactmesh-payments  "$UV mock_services.payments_api.main:app --host 127.0.0.1 --port 8101"
+unit impactmesh-customers "$UV mock_services.customers_api.main:app --host 127.0.0.1 --port 8102"
+unit impactmesh-inventory "$UV mock_services.inventory_api.main:app --host 127.0.0.1 --port 8103"
+systemctl daemon-reload
+systemctl enable --now impactmesh-api impactmesh-payments impactmesh-customers impactmesh-inventory
+
+# 7. Register carsales as a data source once the backend has created its tables
+echo "== registering carsales as a data source"
+if [ "${load_carsales}" = "true" ]; then
+  export PGPASSWORD="$DB_PASSWORD"
+  PSQL="psql -h ${db_host} -U impactmesh -d impactmesh -v ON_ERROR_STOP=1"
+  for _ in $(seq 1 60); do
+    $PSQL -tAc "SELECT to_regclass('app.data_sources')" | grep -q data_sources && break
+    sleep 5
+  done
+  $PSQL -v pw="$DB_PASSWORD" <<'SQL'
+INSERT INTO app.data_sources (name, host, port, dbname, username, password, schema_name)
+VALUES ('carsales', '${db_host}', 5432, 'carsales', 'impactmesh', :'pw', 'public')
+ON CONFLICT (name) DO UPDATE SET host = EXCLUDED.host, password = EXCLUDED.password;  -- keeps it working after a password change
+SQL
+fi
+echo "ImpactMesh backend ready"
